@@ -1,0 +1,340 @@
+<html>
+    <head>
+        <title>Ladder exercises</title>
+    </head>
+    <body>
+        <h1>Ladder exercises</h1>
+        <p>Press start to begin. Perform the indicated number of reps then press increase after each set until 
+        you reach the maximum number of reps.</p>
+        <p>When you reach your maximum, press decrease to work your way back down. Repeat until the time remaining reaches zero.
+        </p>
+
+    <button id="startButton" data-running="false">Start</button> 
+        <hr>
+    <button id="increaseButton" disabled aria-label="Increase reps">▲ Increase</button>
+    <button id="decreaseButton" disabled aria-label="Decrease reps">▼ Decrease</button>
+        <hr>
+
+        <div>
+         
+            <h3 id="repsCount">Reps: 0</h3>
+            <h3 id="timeRemaining">Time Remaining: 00:00</h3>
+            <h3 id="restTime" >Rest Time: 00:00</h3>
+            <h3 id="totalReps">Total Reps: 0</h3>
+            <h4 id="voiceName">Voice: (not selected)</h4>
+        </div>
+
+
+
+
+        <style>
+            /* smooth background transitions and simple visual cue for disabled buttons */
+            body {
+                transition: background-color 400ms ease;
+                -webkit-transition: background-color 400ms ease;
+            }
+            /* bigger, more tappable Increase/Decrease buttons */
+            #increaseButton, #decreaseButton {
+                font-size: 1.2rem;
+                padding: 12px 20px;
+                border-radius: 8px;
+                min-width: 140px;
+                box-shadow: 0 2px 4px rgba(0,0,0,0.08);
+            }
+            /* show pointer when enabled */
+            #increaseButton:not(:disabled), #decreaseButton:not(:disabled) {
+                cursor: pointer;
+            }
+            /* simple visual cue for disabled buttons in older browsers */
+            button:disabled {
+                opacity: 0.5;
+                cursor: not-allowed;
+            }
+        </style>
+
+        <script>
+            document.addEventListener('DOMContentLoaded', function () {
+                const startBtn = document.getElementById('startButton');
+                const incBtn = document.getElementById('increaseButton');
+                const decBtn = document.getElementById('decreaseButton');
+                const repsElem = document.getElementById('repsCount');
+                const timeElem = document.getElementById('timeRemaining');
+                const restElem = document.getElementById('restTime');
+                const totalRepsElem = document.getElementById('totalReps');
+                const voiceElem = document.getElementById('voiceName');
+
+                // state
+                let repCount = 1;
+                let timeRemaining = 7.5 * 60; // default total session time in seconds
+                let exerciseTime = 0;
+                let totalReps = 0;
+                let increaseMode = true; // whether to increase reps after each set
+                let increasing = true; // currently in exercise phase
+                let restPhase = false;
+                let restRemaining = 0;
+                let setReady = false; // true when exerciseTime >= repCount and user can finish the set
+                let forceDecreaseMode = false; // when true, keep Increase disabled until repCount==1
+                let intervalId = null;
+
+                function formatTime(sec) {
+                    const m = Math.floor(sec / 60).toString().padStart(2, '0');
+                    const s = (sec % 60).toString().padStart(2, '0');
+                    return `${m}:${s}`;
+                }
+
+                function updateDisplays() {
+                    repsElem.textContent = `Reps: ${repCount}`;
+                    timeElem.textContent = `Time Remaining: ${formatTime(timeRemaining)}`;
+                    restElem.textContent = `Rest Time: ${restPhase ? formatTime(restRemaining) : formatTime(0)}`;
+                    totalRepsElem.textContent = `Total Reps: ${totalReps}`;
+
+                    // Visual background cue: yellow during rest, green during exercise, white otherwise
+                    try {
+                        if (restPhase) {
+                            document.body.style.backgroundColor = 'yellow';
+                        } else if (increasing) {
+                            document.body.style.backgroundColor = 'lightgreen';
+                        } else {
+                            // fallback/default
+                            document.body.style.backgroundColor = 'white';
+                        }
+                    } catch (e) {
+                        // ignore if document.body isn't available
+                    }
+                }
+
+                // audio helper: short beep played when rest ends (fallback)
+                let audioCtx = null;
+                function playRestEndSound() {
+                    try {
+                        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                        const now = audioCtx.currentTime;
+                        const o = audioCtx.createOscillator();
+                        const g = audioCtx.createGain();
+                        o.type = 'sine';
+                        o.frequency.setValueAtTime(880, now); // A5
+                        g.gain.setValueAtTime(0.0001, now);
+                        g.gain.exponentialRampToValueAtTime(0.25, now + 0.01);
+                        o.connect(g);
+                        g.connect(audioCtx.destination);
+                        o.start(now);
+                        // stop quickly with a short release
+                        g.gain.exponentialRampToValueAtTime(0.0001, now + 0.25);
+                        o.stop(now + 0.26);
+                    } catch (e) {
+                        // audio might be blocked by the browser or unavailable; ignore silently
+                        console.warn('Unable to play sound', e);
+                    }
+                }
+
+                // Speech helper: speak the upcoming set rep count (falls back to beep)
+                // Prefer an en-GB voice when available.
+                let preferredVoice = null;
+                function choosePreferredVoice() {
+                    try {
+                        const voices = window.speechSynthesis.getVoices() || [];
+                        if (!voices.length) return null;
+                        // prefer a specific Google UK female voice by name when available
+                        // common name: "Google UK English Female" (Chrome)
+                        let v = voices.find(v => /google.*uk.*female/i.test(v.name));
+                        if (v) return v;
+                        // also accept names containing 'Google UK English' (any gender)
+                        v = voices.find(v => /google.*uk.*english/i.test(v.name));
+                        if (v) return v;
+                        // prefer voices with lang en-GB
+                        v = voices.find(v => v.lang && v.lang.toLowerCase().startsWith('en-gb'));
+                        if (v) return v;
+                        // try matching common UK voice names
+                        v = voices.find(v => /uk|british|english.*uk|english-uk/i.test(v.name));
+                        if (v) return v;
+                        // fall back to en-US or first available
+                        v = voices.find(v => v.lang && v.lang.toLowerCase().startsWith('en-us')) || voices[0];
+                        return v || null;
+                    } catch (e) {
+                        return null;
+                    }
+                }
+
+                // populate preferredVoice (voices may be loaded asynchronously)
+                if ('speechSynthesis' in window) {
+                    preferredVoice = choosePreferredVoice();
+                    if (voiceElem) voiceElem.textContent = `Voice: ${preferredVoice ? preferredVoice.name : '(none)'}`;
+                    window.speechSynthesis.onvoiceschanged = function () {
+                        preferredVoice = choosePreferredVoice();
+                        if (voiceElem) voiceElem.textContent = `Voice: ${preferredVoice ? preferredVoice.name : '(none)'}`;
+                    };
+                }
+
+                function speakRepCount(count) {
+                    const text = count === 1 ? 'One rep' : `${count} reps`;
+                    try {
+                        if ('speechSynthesis' in window) {
+                            const utter = new SpeechSynthesisUtterance(text);
+                            // prefer chosen en-GB voice if available
+                            if (preferredVoice) {
+                                utter.voice = preferredVoice;
+                                // set lang to en-GB for consistency
+                                utter.lang = preferredVoice.lang || 'en-GB';
+                            } else {
+                                utter.lang = 'en-GB';
+                            }
+                            utter.rate = 1.0;
+                            window.speechSynthesis.cancel();
+                            window.speechSynthesis.speak(utter);
+                            return;
+                        }
+                    } catch (e) {
+                        console.warn('Speech API failed', e);
+                    }
+                    // fallback to beep
+                    playRestEndSound();
+                }
+
+                // speak arbitrary text (uses same preferred voice and fallback)
+                function speakText(text) {
+                    try {
+                        if ('speechSynthesis' in window) {
+                            const utter = new SpeechSynthesisUtterance(text);
+                            if (preferredVoice) {
+                                utter.voice = preferredVoice;
+                                utter.lang = preferredVoice.lang || 'en-GB';
+                            } else {
+                                utter.lang = 'en-GB';
+                            }
+                            utter.rate = 1.0;
+                            window.speechSynthesis.cancel();
+                            window.speechSynthesis.speak(utter);
+                            return;
+                        }
+                    } catch (e) {
+                        console.warn('Speech API failed', e);
+                    }
+                    playRestEndSound();
+                }
+
+                // Ensure they start disabled
+                incBtn.disabled = true;
+                decBtn.disabled = true;
+
+                // attach handlers
+                    function finishSet(userAction, prevExerciseTime) {
+                        // userAction: 'increase' | 'decrease' | null (automatic)
+                        // prevExerciseTime: number of seconds spent on the set that just finished
+                        const prevTime = typeof prevExerciseTime === 'number' ? prevExerciseTime : exerciseTime;
+                        // enter rest phase with duration equal to time spent in the set
+                        restRemaining = Math.max(0, Math.floor(prevTime));
+                        restPhase = true;
+                        // clear the ready flag because set is now finished
+                        setReady = false;
+                        exerciseTime = 0;
+                        increasing = false; // enter rest phase
+                        // accumulate total reps by the size of the set we just finished
+                        totalReps += repCount;
+
+                        if (userAction === 'increase') {
+                            repCount += 1;
+                            // user explicitly increased -> clear any forced decrease lock
+                            forceDecreaseMode = false;
+                        } else if (userAction === 'decrease') {
+                            repCount = Math.max(1, repCount - 1);
+                            // user chose to decrease -> lock increases until we reach 1
+                            forceDecreaseMode = true;
+                        } else {
+                            // automatic completion follows the configured mode
+                            if (increaseMode) repCount += 1; else repCount = Math.max(1, repCount - 1);
+                        }
+
+                        // if we've reached the bottom, clear the forced decrease lock
+                        if (repCount === 1) forceDecreaseMode = false;
+
+                        updateDisplays();
+                        // During rest, disable inc/dec to avoid immediate repeats
+                        incBtn.disabled = true;
+                        decBtn.disabled = true;
+                    }
+
+                    incBtn.addEventListener('click', function () {
+                        // pressing Increase finishes the current set and bumps the next set size up
+                        finishSet('increase', exerciseTime);
+                    });
+
+                    decBtn.addEventListener('click', function () {
+                        // pressing Decrease finishes the current set and reduces the next set size
+                        finishSet('decrease', exerciseTime);
+                    });
+
+                function scheduledTick() {
+                    if (timeRemaining <= 0) {
+                        clearInterval(intervalId);
+                        intervalId = null;
+                        startBtn.textContent = 'Start';
+                        startBtn.setAttribute('data-running', 'false');
+                        incBtn.disabled = true;
+                        decBtn.disabled = true;
+                        // announce session end
+                        speakText('Halt');
+                        return;
+                    }
+
+                    timeRemaining -= 1;
+
+                    if (increasing) {
+                        exerciseTime += 1;
+                        // simple rule: finish the set when exerciseTime >= repCount (seconds)
+                    
+            
+                    } else if (restPhase) {
+                        // during rest phase, count down restRemaining
+                        if (restRemaining > 0) {
+                            restRemaining -= 1;
+                        }
+                        if (restRemaining <= 0) {
+                            // rest finished, go back to exercising
+                            restPhase = false;
+                            increasing = true;
+                            exerciseTime = 0;
+                            // enable inc/dec during exercise to allow set to be stopped
+                            incBtn.disabled = forceDecreaseMode ? true : false;
+                            decBtn.disabled = false;
+                            // ensure setReady is cleared
+                            setReady = false;
+                            // speak the upcoming rep count (or fallback beep)
+                            speakRepCount(repCount);
+                        }
+                    } else {
+                        // fallback: ensure we return to exercise
+                        increasing = true;
+                    }
+
+                    updateDisplays();
+                }
+
+                // Start/stop toggle
+                startBtn.addEventListener('click', function () {
+                    const running = startBtn.getAttribute('data-running') === 'true';
+                    if (!running) {
+                        startBtn.textContent = 'Running';
+                        startBtn.setAttribute('data-running', 'true');
+                        incBtn.disabled = forceDecreaseMode ? true : false;
+                        decBtn.disabled = false;
+                        // start scheduled ticks
+                        if (!intervalId) {
+                            updateDisplays();
+                            intervalId = setInterval(scheduledTick, 1000);
+                        }
+                    } else {
+                        // stop
+                        startBtn.textContent = 'Start';
+                        startBtn.setAttribute('data-running', 'false');
+                        incBtn.disabled = true;
+                        decBtn.disabled = true;
+                        if (intervalId) { clearInterval(intervalId); intervalId = null; }
+                    }
+                });
+
+                // initial render
+                updateDisplays();
+            });
+        </script>
+    </body>
+</html>
